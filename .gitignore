@@ -1,0 +1,9 @@
+# Xcode & build artifacts
+PhotoSwipe.xcodeproj/
+build/
+DerivedData/
+Payload/
+*.ipa
+*.xcarchive
+*.xcuserdata
+*.DS_Store
