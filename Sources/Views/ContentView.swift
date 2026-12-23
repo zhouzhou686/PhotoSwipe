@@ -9,6 +9,8 @@ struct ContentView: View {
     @State private var hasTriggeredHaptic: Bool = false
     @State private var isShowingAlbumPicker: Bool = false
     @State private var isShowingMonthPicker: Bool = false
+    @State private var isShowingNoteEditor: Bool = false
+    @State private var isShowingNoteSearch: Bool = false
     @State private var isAnimatingOut: Bool = false
 
     private let horizontalThreshold: CGFloat = 100
@@ -48,7 +50,6 @@ struct ContentView: View {
             await libraryService.requestAccessAndLoad()
         }
         .sheet(isPresented: $isShowingAlbumPicker, onDismiss: {
-            // If dismissed without choosing an album, smoothly spring card back to center
             if !isAnimatingOut {
                 resetCardPosition()
             }
@@ -85,6 +86,42 @@ struct ContentView: View {
             )
             .environmentObject(libraryService)
         }
+        .sheet(isPresented: $isShowingNoteEditor) {
+            if let currentAsset = libraryService.currentAsset {
+                NoteEditorSheet(
+                    asset: currentAsset,
+                    initialText: libraryService.noteText(for: currentAsset),
+                    onSave: { newText in
+                        isShowingNoteEditor = false
+                        libraryService.saveNote(newText, for: currentAsset)
+                    },
+                    onCancel: {
+                        isShowingNoteEditor = false
+                    }
+                )
+                .environmentObject(libraryService)
+            }
+        }
+        .sheet(isPresented: $isShowingNoteSearch) {
+            let activeQuery: String = {
+                if case .noteSearch(let q) = libraryService.selectedFilter {
+                    return q
+                }
+                return ""
+            }()
+            NoteSearchSheet(
+                initialQuery: activeQuery,
+                onApplySearch: { query, targetAssetID in
+                    isShowingNoteSearch = false
+                    dragOffset = .zero
+                    libraryService.openNoteSearchInDeck(query: query, startingAt: targetAssetID)
+                },
+                onCancel: {
+                    isShowingNoteSearch = false
+                }
+            )
+            .environmentObject(libraryService)
+        }
     }
 
     // MARK: - Main Organizer Shell (Header + Quick Filter Bar + Deck/Empty)
@@ -114,7 +151,9 @@ struct ContentView: View {
                             intent: .none,
                             progress: 0,
                             isInteractive: false,
-                            canGoBack: libraryService.canGoBack
+                            canGoBack: libraryService.canGoBack,
+                            noteText: libraryService.noteText(for: peekAsset),
+                            onTapNote: nil
                         )
                         .id("peek-\(peekAsset.localIdentifier)")
                         .scaleEffect(0.94 + min(0.06, swipeProgress * 0.06))
@@ -127,7 +166,11 @@ struct ContentView: View {
                         intent: currentIntent,
                         progress: swipeProgress,
                         isInteractive: true,
-                        canGoBack: libraryService.canGoBack
+                        canGoBack: libraryService.canGoBack,
+                        noteText: libraryService.noteText(for: currentAsset),
+                        onTapNote: {
+                            isShowingNoteEditor = true
+                        }
                     )
                     .id(currentAsset.localIdentifier)
                     .offset(dragOffset)
@@ -203,6 +246,20 @@ struct ContentView: View {
                     libraryService.selectFilter(.screenshots)
                 }
 
+                filterChip(
+                    title: "有备注",
+                    count: libraryService.notedPhotosCount,
+                    icon: "note.text",
+                    activeTint: .yellow,
+                    activeForeground: .black,
+                    isSelected: libraryService.selectedFilter == .noted
+                ) {
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    dragOffset = .zero
+                    libraryService.selectFilter(.noted)
+                }
+
+                noteSearchChip
                 monthFilterChip
 
                 if libraryService.canGoBack {
@@ -232,6 +289,58 @@ struct ContentView: View {
             .padding(.horizontal, 16)
         }
         .disabled(libraryService.isProcessingAction || isAnimatingOut)
+    }
+
+    private var noteSearchChip: some View {
+        let activeQuery: String? = {
+            if case .noteSearch(let q) = libraryService.selectedFilter {
+                return q
+            }
+            return nil
+        }()
+
+        return HStack(spacing: 4) {
+            Button {
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                isShowingNoteSearch = true
+            } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: "magnifyingglass")
+                        .font(.caption2.weight(.bold))
+                    Text(activeQuery.map { "「\($0)」" } ?? "搜备注")
+                        .font(.caption.weight(.semibold))
+                        .lineLimit(1)
+                }
+            }
+            .buttonStyle(.plain)
+
+            if activeQuery != nil {
+                Button {
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    dragOffset = .zero
+                    libraryService.selectFilter(.all)
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.caption2)
+                        .foregroundColor(.black.opacity(0.65))
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .foregroundColor(activeQuery != nil ? .black : .white.opacity(0.85))
+        .padding(.horizontal, 12)
+        .padding(.vertical, 6)
+        .background(
+            activeQuery != nil ? Color.yellow : Color.white.opacity(0.1),
+            in: Capsule()
+        )
+        .overlay(
+            Capsule()
+                .strokeBorder(
+                    activeQuery != nil ? Color.yellow : Color.white.opacity(0.14),
+                    lineWidth: 1
+                )
+        )
     }
 
     private var monthFilterChip: some View {
@@ -279,6 +388,8 @@ struct ContentView: View {
         title: String,
         count: Int,
         icon: String? = nil,
+        activeTint: Color = .accentColor,
+        activeForeground: Color = .white,
         isSelected: Bool,
         action: @escaping () -> Void
     ) -> some View {
@@ -292,19 +403,19 @@ struct ContentView: View {
                     .font(.caption.weight(.semibold))
                 Text("\(count)")
                     .font(.caption2.monospacedDigit().weight(.medium))
-                    .foregroundColor(isSelected ? .white.opacity(0.88) : .white.opacity(0.52))
+                    .foregroundColor(isSelected ? activeForeground.opacity(0.82) : .white.opacity(0.52))
             }
-            .foregroundColor(isSelected ? .white : .white.opacity(0.8))
+            .foregroundColor(isSelected ? activeForeground : .white.opacity(0.8))
             .padding(.horizontal, 12)
             .padding(.vertical, 6)
             .background(
-                isSelected ? Color.accentColor : Color.white.opacity(0.1),
+                isSelected ? activeTint : Color.white.opacity(0.1),
                 in: Capsule()
             )
             .overlay(
                 Capsule()
                     .strokeBorder(
-                        isSelected ? Color.accentColor.opacity(0.9) : Color.white.opacity(0.14),
+                        isSelected ? activeTint.opacity(0.9) : Color.white.opacity(0.14),
                         lineWidth: 1
                     )
             )
@@ -452,7 +563,6 @@ struct ContentView: View {
                 guard !libraryService.isProcessingAction, !isAnimatingOut else { return }
                 let adjustedX: CGFloat
                 if value.translation.width > 0 && !libraryService.canGoBack {
-                    // Subtle rubber-band resistance if already on the newest photo
                     adjustedX = value.translation.width * 0.35
                 } else {
                     adjustedX = value.translation.width
@@ -767,6 +877,10 @@ struct ContentView: View {
                 return "相册里暂时没有照片"
             case .screenshots:
                 return "当前没有截屏照片"
+            case .noted:
+                return "还没有带备注的照片"
+            case .noteSearch(let query):
+                return "没有找到包含「\(query)」的备注照片"
             case .month(_, let title):
                 return "\(title) 的照片已全部清空"
             }

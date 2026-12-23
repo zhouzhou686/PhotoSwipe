@@ -29,6 +29,8 @@ final class PhotoLibraryService: ObservableObject {
     @Published private(set) var selectedFilter: PhotoFilterMode = .all
     @Published private(set) var allPhotosCount: Int = 0
     @Published private(set) var screenshotsCount: Int = 0
+    @Published private(set) var notedPhotosCount: Int = 0
+    @Published private(set) var notes: [String: PhotoNoteEntry] = [:]
     @Published private(set) var isLoading: Bool = false
     @Published private(set) var isProcessingAction: Bool = false
 
@@ -40,9 +42,14 @@ final class PhotoLibraryService: ObservableObject {
     let imageManager = PHCachingImageManager()
     private var allAssets: [PHAsset] = []
     private let progressStore = ResumeProgressStore()
+    private let noteStore = PhotoNoteStore()
     private let calendar = Calendar.current
     private var preheatSize: CGSize = CGSize(width: 900, height: 1400)
     private var bannerDismissTask: Task<Void, Never>?
+
+    init() {
+        self.notes = noteStore.loadAll()
+    }
 
     var currentAsset: PHAsset? {
         guard currentIndex >= 0, currentIndex < assets.count else { return nil }
@@ -76,6 +83,8 @@ final class PhotoLibraryService: ObservableObject {
     var hasAccess: Bool {
         authorizationStatus == .authorized || authorizationStatus == .limited
     }
+
+    // MARK: - Loading & Authorization
 
     func requestAccessAndLoad() async {
         let status = PHPhotoLibrary.authorizationStatus(for: .readWrite)
@@ -112,6 +121,8 @@ final class PhotoLibraryService: ObservableObject {
         isLoading = true
         imageManager.stopCachingImagesForAllAssets()
 
+        self.notes = noteStore.loadAll()
+
         let fetchOptions = PHFetchOptions()
         fetchOptions.sortDescriptors = [NSSortDescriptor(key: "creationDate", ascending: false)]
 
@@ -145,7 +156,9 @@ final class PhotoLibraryService: ObservableObject {
         loadAlbums()
     }
 
-    /// Switches the active filter (All / Screenshots / Specific Month) and restores its last saved position.
+    // MARK: - Filters & Navigation
+
+    /// Switches the active filter (All / Screenshots / Noted / Search / Specific Month).
     func selectFilter(_ filter: PhotoFilterMode) {
         guard !isProcessingAction else { return }
         if filter == selectedFilter {
@@ -156,6 +169,31 @@ final class PhotoLibraryService: ObservableObject {
         applySelectedFilter(restoreProgress: true, notifyResume: true)
     }
 
+    /// Filters the main card deck by a note keyword query and optionally jumps to a chosen photo.
+    func openNoteSearchInDeck(query: String, startingAt assetID: String? = nil) {
+        guard !isProcessingAction else { return }
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        let targetFilter: PhotoFilterMode = trimmed.isEmpty ? .noted : .noteSearch(query: trimmed)
+
+        selectedFilter = targetFilter
+        progressStore.saveLastFilter(targetFilter)
+        applySelectedFilter(restoreProgress: false, notifyResume: false)
+
+        if let assetID, let matchIndex = assets.firstIndex(where: { $0.localIdentifier == assetID }) {
+            currentIndex = matchIndex
+            persistCurrentProgress()
+            preheatUpcomingAssets()
+        }
+
+        if !trimmed.isEmpty {
+            showBanner(
+                message: "找到 \(assets.count) 张匹配「\(trimmed)」的照片",
+                icon: "magnifyingglass",
+                style: .info
+            )
+        }
+    }
+
     /// Jumps back to the very newest photo in the current filter and updates saved progress.
     func jumpToNewest() {
         guard !assets.isEmpty, !isProcessingAction else { return }
@@ -164,6 +202,128 @@ final class PhotoLibraryService: ObservableObject {
         preheatUpcomingAssets()
         showBanner(message: "已回到最新一张", icon: "arrow.up.to.line", style: .info)
     }
+
+    // MARK: - Pure-Text Photo Notes & Keyword Search
+
+    func noteText(for asset: PHAsset) -> String {
+        notes[asset.localIdentifier]?.text ?? ""
+    }
+
+    func hasNote(for asset: PHAsset) -> Bool {
+        guard let text = notes[asset.localIdentifier]?.text else { return false }
+        return !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    /// Saves or clears a pure-text note for a photo without touching or copying the image file.
+    func saveNote(_ rawText: String, for asset: PHAsset) {
+        let trimmed = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let id = asset.localIdentifier
+
+        if trimmed.isEmpty {
+            let existed = notes.removeValue(forKey: id) != nil
+            if existed {
+                noteStore.saveAll(notes)
+                rebuildNotedCount()
+                reconcileNoteFilterAfterEdit(editedAssetID: id)
+                showBanner(message: "已清空备注", icon: "note.text", style: .info)
+            }
+            return
+        }
+
+        let entry = PhotoNoteEntry(
+            assetIdentifier: id,
+            text: trimmed,
+            updatedAt: Date().timeIntervalSince1970,
+            creationTimestamp: asset.creationDate?.timeIntervalSince1970
+        )
+        notes[id] = entry
+        noteStore.saveAll(notes)
+        rebuildNotedCount()
+        reconcileNoteFilterAfterEdit(editedAssetID: id)
+        showBanner(message: "已保存备注（仅纯文本，不占相册空间）", icon: "note.text", style: .info)
+    }
+
+    /// Searches all noted photos by keyword(s). Space-separated keywords use AND matching.
+    func matchingNotedAssets(for query: String) -> [(asset: PHAsset, note: PhotoNoteEntry)] {
+        let tokens = query
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .split(whereSeparator: { $0.isWhitespace })
+            .map { String($0) }
+
+        var results: [(asset: PHAsset, note: PhotoNoteEntry)] = []
+        for asset in allAssets {
+            guard let entry = notes[asset.localIdentifier], !entry.text.isEmpty else { continue }
+            if tokens.isEmpty || tokens.allSatisfy({ entry.text.localizedCaseInsensitiveContains($0) }) {
+                results.append((asset, entry))
+            }
+        }
+        return results
+    }
+
+    func makeNotesBackupDocument() -> PhotoNotesBackupDocument {
+        let payload = noteStore.makeBackupPayload(from: notes)
+        return PhotoNotesBackupDocument(payload: payload)
+    }
+
+    func importNotesBackup(from url: URL) -> Bool {
+        let didAccess = url.startAccessingSecurityScopedResource()
+        defer {
+            if didAccess {
+                url.stopAccessingSecurityScopedResource()
+            }
+        }
+
+        do {
+            let data = try Data(contentsOf: url)
+            let importedEntries = try noteStore.decodeBackup(from: data)
+            var mergedCount = 0
+
+            for entry in importedEntries {
+                let cleanText = entry.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !cleanText.isEmpty else { continue }
+                if let existing = notes[entry.assetIdentifier] {
+                    if entry.updatedAt >= existing.updatedAt {
+                        notes[entry.assetIdentifier] = PhotoNoteEntry(
+                            assetIdentifier: entry.assetIdentifier,
+                            text: cleanText,
+                            updatedAt: entry.updatedAt,
+                            creationTimestamp: entry.creationTimestamp
+                        )
+                        mergedCount += 1
+                    }
+                } else {
+                    notes[entry.assetIdentifier] = PhotoNoteEntry(
+                        assetIdentifier: entry.assetIdentifier,
+                        text: cleanText,
+                        updatedAt: entry.updatedAt,
+                        creationTimestamp: entry.creationTimestamp
+                    )
+                    mergedCount += 1
+                }
+            }
+
+            noteStore.saveAll(notes)
+            rebuildNotedCount()
+            if case .noted = selectedFilter {
+                applySelectedFilter(restoreProgress: true, notifyResume: false)
+            } else if case .noteSearch = selectedFilter {
+                applySelectedFilter(restoreProgress: false, notifyResume: false)
+            }
+            showBanner(message: "已导入 \(mergedCount) 条备注备份", icon: "square.and.arrow.down", style: .info)
+            return true
+        } catch {
+            showBanner(message: "导入失败：\(error.localizedDescription)", icon: "exclamationmark.triangle.fill", style: .error)
+            return false
+        }
+    }
+
+    func notesStorageSummary() -> String {
+        let bytes = noteStore.storageSizeBytes()
+        let formattedSize = ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
+        return "共 \(notedPhotosCount) 条照片备注 · 仅占 \(formattedSize)（不复制原图）"
+    }
+
+    // MARK: - Albums & Core Swipe Operations
 
     func loadAlbums() {
         let collectionsResult = PHAssetCollection.fetchAssetCollections(
@@ -212,10 +372,14 @@ final class PhotoLibraryService: ObservableObject {
         }
     }
 
-    /// Commits a confirmed deletion to local state, updates counts/months, persists progress, and advances.
+    /// Commits a confirmed deletion to local state, cleans up its note, updates counts, and advances.
     func commitDeletion(of asset: PHAsset) {
         let targetID = asset.localIdentifier
         allAssets.removeAll { $0.localIdentifier == targetID }
+
+        if notes.removeValue(forKey: targetID) != nil {
+            noteStore.saveAll(notes)
+        }
 
         if currentIndex < assets.count && assets[currentIndex].localIdentifier == targetID {
             assets.remove(at: currentIndex)
@@ -343,6 +507,7 @@ final class PhotoLibraryService: ObservableObject {
         allPhotosCount = allAssets.count
 
         var screenshotTotal = 0
+        var notedTotal = 0
         var orderedKeys: [String] = []
         var counts: [String: Int] = [:]
         var covers: [String: PHAsset] = [:]
@@ -351,6 +516,10 @@ final class PhotoLibraryService: ObservableObject {
         for asset in allAssets {
             if asset.mediaSubtypes.contains(.photoScreenshot) {
                 screenshotTotal += 1
+            }
+
+            if let entry = notes[asset.localIdentifier], !entry.text.isEmpty {
+                notedTotal += 1
             }
 
             let info = monthKeyAndComponents(for: asset.creationDate)
@@ -363,6 +532,7 @@ final class PhotoLibraryService: ObservableObject {
         }
 
         screenshotsCount = screenshotTotal
+        notedPhotosCount = notedTotal
         monthBuckets = orderedKeys.map { key in
             let ym = yearMonths[key] ?? (nil, nil)
             let title: String
@@ -386,6 +556,54 @@ final class PhotoLibraryService: ObservableObject {
         }
     }
 
+    private func rebuildNotedCount() {
+        var total = 0
+        for asset in allAssets {
+            if let entry = notes[asset.localIdentifier], !entry.text.isEmpty {
+                total += 1
+            }
+        }
+        notedPhotosCount = total
+    }
+
+    private func reconcileNoteFilterAfterEdit(editedAssetID: String) {
+        switch selectedFilter {
+        case .noted:
+            if notes[editedAssetID] == nil {
+                removeAssetFromActiveDeck(assetID: editedAssetID)
+            }
+        case .noteSearch(let query):
+            let stillMatches = matchesNoteQuery(assetID: editedAssetID, query: query)
+            if !stillMatches {
+                removeAssetFromActiveDeck(assetID: editedAssetID)
+            }
+        default:
+            break
+        }
+    }
+
+    private func removeAssetFromActiveDeck(assetID: String) {
+        guard let idx = assets.firstIndex(where: { $0.localIdentifier == assetID }) else { return }
+        assets.remove(at: idx)
+        if idx < currentIndex {
+            currentIndex = max(0, currentIndex - 1)
+        } else if currentIndex >= assets.count {
+            currentIndex = assets.count
+        }
+        persistCurrentProgress()
+        preheatUpcomingAssets()
+    }
+
+    private func matchesNoteQuery(assetID: String, query: String) -> Bool {
+        guard let text = notes[assetID]?.text, !text.isEmpty else { return false }
+        let tokens = query
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .split(whereSeparator: { $0.isWhitespace })
+            .map { String($0) }
+        guard !tokens.isEmpty else { return true }
+        return tokens.allSatisfy { text.localizedCaseInsensitiveContains($0) }
+    }
+
     private func monthKeyAndComponents(for date: Date?) -> (key: String, year: Int?, month: Int?) {
         guard let date else {
             return ("unknown", nil, nil)
@@ -407,6 +625,10 @@ final class PhotoLibraryService: ObservableObject {
             filtered = allAssets
         case .screenshots:
             filtered = allAssets.filter { $0.mediaSubtypes.contains(.photoScreenshot) }
+        case .noted:
+            filtered = allAssets.filter { hasNote(for: $0) }
+        case .noteSearch(let query):
+            filtered = allAssets.filter { matchesNoteQuery(assetID: $0.localIdentifier, query: query) }
         case .month(let id, _):
             filtered = allAssets.filter { monthKeyAndComponents(for: $0.creationDate).key == id }
         }

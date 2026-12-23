@@ -16,6 +16,8 @@ struct PhotoCardView: View {
     let progress: CGFloat
     let isInteractive: Bool
     let canGoBack: Bool
+    let noteText: String
+    let onTapNote: (() -> Void)?
 
     @EnvironmentObject private var libraryService: PhotoLibraryService
     @State private var image: UIImage?
@@ -27,6 +29,10 @@ struct PhotoCardView: View {
         formatter.dateFormat = "yyyy年M月d日 HH:mm"
         return formatter
     }()
+
+    private var hasNote: Bool {
+        !noteText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
 
     var body: some View {
         GeometryReader { geometry in
@@ -48,17 +54,47 @@ struct PhotoCardView: View {
                 VStack {
                     Spacer()
                     LinearGradient(
-                        colors: [.clear, .black.opacity(0.68)],
+                        colors: [.clear, .black.opacity(hasNote ? 0.82 : 0.7)],
                         startPoint: .top,
                         endPoint: .bottom
                     )
-                    .frame(height: 112)
+                    .frame(height: hasNote ? 170 : 118)
                 }
+                .allowsHitTesting(false)
 
-                // Metadata badges at bottom of card
-                VStack {
+                // Note 2-line preview + Metadata + Bottom-right Note button
+                VStack(alignment: .leading, spacing: 10) {
                     Spacer()
-                    HStack(alignment: .bottom) {
+
+                    if hasNote {
+                        Button {
+                            onTapNote?()
+                        } label: {
+                            HStack(alignment: .top, spacing: 8) {
+                                Image(systemName: "note.text")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundColor(.yellow)
+                                    .padding(.top, 2)
+                                Text(noteText)
+                                    .font(.footnote.weight(.medium))
+                                    .foregroundColor(.white.opacity(0.95))
+                                    .lineLimit(2)
+                                    .multilineTextAlignment(.leading)
+                                Spacer(minLength: 0)
+                            }
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 9)
+                            .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                    .strokeBorder(Color.yellow.opacity(0.35), lineWidth: 1)
+                            )
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(!isInteractive)
+                    }
+
+                    HStack(alignment: .bottom, spacing: 10) {
                         VStack(alignment: .leading, spacing: 4) {
                             if let date = asset.creationDate {
                                 Text(Self.dateFormatter.string(from: date))
@@ -95,16 +131,48 @@ struct PhotoCardView: View {
                                 }
                             }
                         }
-                        Spacer()
+
+                        Spacer(minLength: 8)
+
+                        // Bottom-right Note Button
+                        if isInteractive {
+                            Button {
+                                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                                onTapNote?()
+                            } label: {
+                                HStack(spacing: 5) {
+                                    Image(systemName: hasNote ? "pencil" : "note.text.badge.plus")
+                                        .font(.caption.weight(.semibold))
+                                    Text(hasNote ? "编辑备注" : "备注")
+                                        .font(.caption.weight(.semibold))
+                                }
+                                .foregroundColor(hasNote ? .black : .white)
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 8)
+                                .background(
+                                    hasNote ? Color.yellow : Color.black.opacity(0.55),
+                                    in: Capsule()
+                                )
+                                .overlay(
+                                    Capsule()
+                                        .strokeBorder(
+                                            hasNote ? Color.yellow : Color.white.opacity(0.28),
+                                            lineWidth: 1
+                                        )
+                                )
+                            }
+                            .buttonStyle(.plain)
+                        }
                     }
-                    .padding(.horizontal, 18)
-                    .padding(.bottom, 16)
                 }
+                .padding(.horizontal, 16)
+                .padding(.bottom, 16)
 
                 // Directional swipe feedback overlay
                 if isInteractive && intent != .none && progress > 0.08 {
                     swipeOverlay
                         .opacity(min(1, Double(progress * 1.25)))
+                        .allowsHitTesting(false)
                 }
             }
             .frame(width: geometry.size.width, height: geometry.size.height)

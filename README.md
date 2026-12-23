@@ -7,7 +7,8 @@
 - **右滑**：查看上一张照片（若已经是最新一张，会轻提示并平滑弹回）。
 - **下滑**：弹出底部相簿选择器，支持归入 iPhone **已有相簿**，也支持直接**新建相簿**并立刻归入，完成后自动推送下一张。
 - **断点续刷**：自动记住每个筛选视图上次整理到的照片（含拍摄时间兜底，即使外部删掉该照片也能准确接续），并支持一键「回到最新」。
-- **顶部快捷筛选**：支持在 **全部 / 仅截屏 / 按月份跳转**（带年份分组与月份封面缩略图）之间秒切。
+- **顶部快捷筛选**：支持在 **全部 / 仅截屏 / 有备注 / 搜备注 / 按月份跳转**（带年份分组与月份封面缩略图）之间秒切。
+- **零照片占用的纯文本备注与关键词搜索**：仅存储 `照片 ID → 纯文本` 索引，不复制原图、不触发 iCloud 原图下载、不影响「优化 iPhone 储存空间」；支持卡片右下角一键写备注、2 行半透明预览、多关键词搜索备注，以及导出/导入 `.json` 备份到 iPhone「文件 / iCloud 云盘」。
 
 ---
 
@@ -24,14 +25,17 @@ PhotoSwipe/
     ├── PhotoSwipeApp.swift               # App 入口
     ├── Models/
     │   ├── PhotoAlbumItem.swift          # 系统相簿模型
-    │   └── PhotoFilterModels.swift       # 筛选模式、月份分组与断点续刷存储（UserDefaults）
+    │   ├── PhotoFilterModels.swift       # 筛选模式、月份分组与断点续刷存储（UserDefaults）
+    │   └── PhotoNoteModels.swift         # 纯文本备注索引存储与 JSON 文件备份模型
     ├── Services/
-    │   └── PhotoLibraryService.swift     # PhotoKit 读写、倒序加载、筛选索引、断点续刷、删除与相簿管理
+    │   └── PhotoLibraryService.swift     # PhotoKit 读写、倒序加载、筛选索引、断点续刷、备注检索与相簿管理
     └── Views/
         ├── ContentView.swift             # 主滑动卡片界面、顶部快捷筛选栏与手势/触感反馈
-        ├── PhotoCardView.swift           # 单张照片展示、拍摄时间/实况/截屏角标与四向滑动遮罩
+        ├── PhotoCardView.swift           # 单张照片展示、拍摄时间/实况/截屏角标、备注预览与四向遮罩
         ├── AlbumPickerSheet.swift        # 底部相簿选择器（搜索已有相簿 + 新建相簿）
-        └── MonthPickerSheet.swift        # 按年份分组的月份快速跳转选择器
+        ├── MonthPickerSheet.swift        # 按年份分组的月份快速跳转选择器
+        ├── NoteEditorSheet.swift         # 照片纯文本备注/批注编辑弹窗
+        └── NoteSearchSheet.swift         # 按关键词搜备注（含导出/导入 JSON 备份）
 ```
 
 ---

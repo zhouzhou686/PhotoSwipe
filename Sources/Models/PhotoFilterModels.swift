@@ -25,6 +25,8 @@ struct PhotoMonthBucket: Identifiable, Hashable {
 enum PhotoFilterMode: Equatable, Hashable {
     case all
     case screenshots
+    case noted
+    case noteSearch(query: String)
     case month(id: String, title: String)
 
     /// Stable persistence key used to save/restore resume position per filter.
@@ -34,6 +36,10 @@ enum PhotoFilterMode: Equatable, Hashable {
             return "all"
         case .screenshots:
             return "screenshots"
+        case .noted:
+            return "noted"
+        case .noteSearch(let query):
+            return "search_\(query.lowercased())"
         case .month(let id, _):
             return "month_\(id)"
         }
@@ -45,6 +51,10 @@ enum PhotoFilterMode: Equatable, Hashable {
             return "全部"
         case .screenshots:
             return "仅截屏"
+        case .noted:
+            return "有备注"
+        case .noteSearch(let query):
+            return "搜索「\(query)」"
         case .month(_, let title):
             return title
         }
@@ -83,6 +93,9 @@ final class ResumeProgressStore {
     }
 
     func saveAnchor(for filter: PhotoFilterMode, asset: PHAsset?) {
+        // Ephemeral search queries don't clutter permanent UserDefaults anchor history.
+        if case .noteSearch = filter { return }
+
         var anchors = loadAllAnchors()
         if let asset {
             anchors[filter.storageKey] = ResumeAnchor(
@@ -109,6 +122,11 @@ final class ResumeProgressStore {
             defaults.set("all", forKey: lastFilterTypeKey)
         case .screenshots:
             defaults.set("screenshots", forKey: lastFilterTypeKey)
+        case .noted:
+            defaults.set("noted", forKey: lastFilterTypeKey)
+        case .noteSearch:
+            // Do not trap user inside an ephemeral keyword search on next app launch.
+            break
         case .month(let id, let title):
             defaults.set("month", forKey: lastFilterTypeKey)
             defaults.set(id, forKey: lastFilterMonthIDKey)
@@ -121,6 +139,8 @@ final class ResumeProgressStore {
         switch type {
         case "screenshots":
             return .screenshots
+        case "noted":
+            return .noted
         case "month":
             if let id = defaults.string(forKey: lastFilterMonthIDKey),
                let title = defaults.string(forKey: lastFilterMonthTitleKey) {
