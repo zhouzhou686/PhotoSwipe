@@ -6,11 +6,22 @@ on:
       - main
       - master
   workflow_dispatch:
+    inputs:
+      runner:
+        description: "GitHub macOS runner pool"
+        required: false
+        default: "macos-15-intel"
+        type: choice
+        options:
+          - macos-15-intel
+          - macos-26-intel
+          - macos-latest
+          - macos-15
 
 jobs:
   build-ipa:
     name: Build PhotoSwipe.ipa
-    runs-on: macos-latest
+    runs-on: ${{ inputs.runner || 'macos-15-intel' }}
 
     steps:
       - name: Checkout repository
